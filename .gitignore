@@ -1,0 +1,43 @@
+# Configuración local
+.env
+.env.*
+!.env.example
+*.log
+
+# Python, entornos y paquetes
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+dist/
+build/
+
+# Pruebas y análisis
+.pytest_cache/
+.ruff_cache/
+.coverage
+.coverage.*
+coverage.xml
+htmlcov/
+
+# Editor y sistema operativo
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+
+# Entorno virtual
+.venv/
+venv/
+poetry.toml
+
+# Python
+__pycache__/
+*.py[cod]
+
+# Herramientas
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
