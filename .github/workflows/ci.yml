@@ -1,17 +1,53 @@
-- name: Instalar Poetry
-  run: python -m pip install "poetry==2.5.4"
+name: CI
 
-- name: Validar el proyecto
-  run: poetry check --lock
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
 
-- name: Sincronizar dependencias
-  run: poetry sync --no-interaction
+permissions:
+  contents: read
 
-- name: Analizar código
-  run: poetry run ruff check .
+jobs:
+  checks:
+    name: Python checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Descargar código
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
 
-- name: Verificar formato
-  run: poetry run ruff format --check .
+      - name: Preparar Python
+        uses: actions/setup-python@v6
+        with:
+          python-version-file: .python-version
 
-- name: Ejecutar pruebas
-  run: poetry run python -m pytest -q
+      - name: Instalar Poetry
+        run: python -m pip install "poetry==2.5.4"
+
+      - name: Validar el proyecto y las versiones bloqueadas
+        run: poetry check --lock
+
+      - name: Sincronizar dependencias
+        run: poetry sync --no-interaction
+
+      - name: Analizar código
+        run: poetry run ruff check .
+
+      - name: Verificar formato
+        run: poetry run ruff format --check .
+
+      - name: Comprobar dependencias de ejecución
+        run: poetry run python -c "import fastapi, pydantic, uvicorn"
+
+      - name: Ejecutar pytest desde el primer archivo Python
+        run: |
+          if [[ -z "$(git ls-files -- '*.py')" ]]; then
+            echo "::notice::La rama aún no contiene archivos Python. Se omite pytest."
+          else
+            poetry run python -m pytest -q
+          fi
