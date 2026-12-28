@@ -1,0 +1,42 @@
+[project]
+name = "benchmark-python-equipo6"
+version = "0.1.0"
+description = "Microservicio de benchmarks en Python para Prácticas Continuas de la UMU"
+authors = [
+    { name = "Felipe Hernández Cánovas" },
+    { name = "Sergio Antón López" },
+    { name = "Javier García Cutillas" }
+]
+readme = "README.md"
+requires-python = ">=3.14"
+dependencies = [
+  "fastapi==0.141.1",
+  "pydantic==2.13.4",
+  "uvicorn==0.52.1",
+]
+
+[dependency-groups]
+dev = [
+  "httpx2==2.18.3",
+  "pytest==9.2.0",
+  "ruff==0.17.8",
+]
+
+[tool.poetry]
+package-mode = false
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra --strict-markers"
+
+[tool.ruff]
+target-version = "py314"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM", "RUF"]
+
+[tool.ruff.format]
+quote-style = "double"
+indent-style = "space"
+line-ending = "lf"
