@@ -1,0 +1,17 @@
+- name: Instalar Poetry
+  run: python -m pip install "poetry==2.5.4"
+
+- name: Validar el proyecto
+  run: poetry check --lock
+
+- name: Sincronizar dependencias
+  run: poetry sync --no-interaction
+
+- name: Analizar código
+  run: poetry run ruff check .
+
+- name: Verificar formato
+  run: poetry run ruff format --check .
+
+- name: Ejecutar pruebas
+  run: poetry run python -m pytest -q
