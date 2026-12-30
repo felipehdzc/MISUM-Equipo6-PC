@@ -75,6 +75,28 @@ poetry run ruff format .
 
 ## Arquitectura
 
+El servicio separa la API, la medición y los algoritmos:
+
+| Módulo | Responsabilidad |
+| ------ | --------------- |
+| `app/main.py` | Aplicación FastAPI y endpoints. |
+| `app/benchmark.py` | Motor de medición. `measure()` devuelve la mediana en milisegundos. |
+| `app/algorithms/registry.py` | Registro `ALGORITHMS` con los algoritmos disponibles. |
+| `app/algorithms/inputs.py` | Generación de entradas aleatorias. |
+| `app/algorithms/mergesort.py` | Implementación de MergeSort. |
+
+Cada algoritmo se registra con tres datos:
+
+- `prepare`: genera la entrada a partir del tamaño. No se mide.
+- `run`: ejecuta el algoritmo con esa entrada. Es lo único que se mide.
+- `max_size`: tamaño máximo recomendado para la entrada.
+
+El motor no conoce ningún algoritmo concreto. Para añadir uno nuevo:
+
+1. Impleméntalo en un archivo dentro de `app/algorithms/`.
+2. Añádelo a `ALGORITHMS` en `app/algorithms/registry.py`.
+3. Escribe sus pruebas en `tests/unit/`.
+
 ## Tecnologías
 
 ## Contrato de la API
