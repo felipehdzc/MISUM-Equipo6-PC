@@ -2,6 +2,9 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
+from app.algorithms.inputs import random_list
+from app.algorithms.mergesort import mergesort
+
 
 @dataclass(frozen=True)
 class Algorithm:
@@ -10,4 +13,6 @@ class Algorithm:
     max_size: int
 
 
-ALGORITHMS: dict[str, Algorithm] = {}
+ALGORITHMS: dict[str, Algorithm] = {
+    "mergesort": Algorithm(prepare=random_list, run=mergesort, max_size=100_000),
+}
