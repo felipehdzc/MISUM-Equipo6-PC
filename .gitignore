@@ -32,3 +32,6 @@ poetry.toml
 
 # El proyecto usa Poetry: el lock válido es poetry.lock
 uv.lock
+
+# Informes de pruebas
+reports/
