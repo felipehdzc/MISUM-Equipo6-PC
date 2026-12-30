@@ -71,6 +71,28 @@ poetry run ruff check --fix .
 poetry run ruff format .
 ```
 
+### Pruebas y cobertura
+
+Las pruebas se dividen en dos suites:
+
+- `tests/unit/`: algoritmos, entradas aleatorias y motor de medición.
+- `tests/integration/`: endpoints de la API.
+
+```bash
+poetry run python -m pytest tests/unit
+poetry run python -m pytest tests/integration
+```
+
+Para ejecutar todas y ver la cobertura de `app/`:
+
+```bash
+poetry run python -m pytest --cov --cov-report=term-missing
+```
+
+La integración continua ejecuta cada suite por separado, une su cobertura en
+`coverage.xml` y publica los resultados en el artefacto `informes-pruebas`.
+Puedes descargarlo desde el resumen de cada ejecución en GitHub Actions.
+
 ## Descripción
 
 ## Arquitectura
