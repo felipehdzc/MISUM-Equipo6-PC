@@ -44,10 +44,20 @@ jobs:
       - name: Comprobar dependencias de ejecución
         run: poetry run python -c "import fastapi, pydantic, uvicorn"
 
-      - name: Ejecutar pytest desde el primer archivo Python
-        run: |
-          if [[ -z "$(git ls-files -- '*.py')" ]]; then
-            echo "::notice::La rama aún no contiene archivos Python. Se omite pytest."
-          else
-            poetry run python -m pytest -q
-          fi
+      - name: Ejecutar pruebas unitarias
+        run: poetry run python -m pytest tests/unit --cov --cov-report= --junitxml=reports/unit.xml
+
+      - name: Ejecutar pruebas de integración
+        run: >-
+          poetry run python -m pytest tests/integration --cov --cov-append
+          --cov-report=term-missing --cov-report=xml --junitxml=reports/integration.xml
+
+      - name: Publicar informes de pruebas y cobertura
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: informes-pruebas
+          path: |
+            reports/
+            coverage.xml
+          if-no-files-found: ignore
