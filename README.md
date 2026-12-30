@@ -109,7 +109,24 @@ El motor no conoce ningún algoritmo concreto. Para añadir uno nuevo:
 
 ## Algoritmos soportados
 
+| Identificador | Entrada | Tamaño máximo |
+| ------------- | ------- | ------------- |
+| `mergesort` | Lista de enteros aleatorios entre 0 y 1.000.000 | 100.000 |
+
 ## Protocolo de medición
+
+Cada benchmark sigue estos pasos:
+
+1. Genera una entrada nueva del tamaño indicado.
+2. Mide solo la ejecución del algoritmo con `time.perf_counter_ns()`.
+3. Repite los dos pasos anteriores hasta completar cinco mediciones.
+4. Calcula la mediana y la convierte de nanosegundos a milisegundos.
+
+La mediana evita que una medición anormalmente lenta altere el resultado.
+
+Dentro de cada proceso, los benchmarks se ejecutan de uno en uno para que dos
+peticiones simultáneas no alteren sus tiempos. Los resultados dependen del
+equipo, por lo que solo son comparables si se miden en condiciones similares.
 
 ## Gestión de errores
 
