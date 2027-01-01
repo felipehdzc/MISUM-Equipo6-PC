@@ -99,13 +99,13 @@ Puedes descargarlo desde el resumen de cada ejecución en GitHub Actions.
 
 El servicio separa la API, la medición y los algoritmos:
 
-| Módulo | Responsabilidad |
-| ------ | --------------- |
-| `app/main.py` | Aplicación FastAPI y endpoints. |
-| `app/benchmark.py` | Motor de medición. `measure()` devuelve la mediana en milisegundos. |
-| `app/algorithms/registry.py` | Registro `ALGORITHMS` con los algoritmos disponibles. |
-| `app/algorithms/inputs.py` | Generación de entradas aleatorias. |
-| `app/algorithms/mergesort.py` | Implementación de MergeSort. |
+| Módulo                        | Responsabilidad                                                     |
+| ----------------------------- | ------------------------------------------------------------------- |
+| `app/main.py`                 | Aplicación FastAPI y endpoints.                                     |
+| `app/benchmark.py`            | Motor de medición. `measure()` devuelve la mediana en milisegundos. |
+| `app/algorithms/registry.py`  | Registro `ALGORITHMS` con los algoritmos disponibles.               |
+| `app/algorithms/inputs.py`    | Generación de entradas aleatorias.                                  |
+| `app/algorithms/mergesort.py` | Implementación de MergeSort.                                        |
 
 Cada algoritmo se registra con tres datos:
 
@@ -125,15 +125,40 @@ El motor no conoce ningún algoritmo concreto. Para añadir uno nuevo:
 
 ### GET /health
 
+Permite comprobar que el microservicio está en ejecución y responde
+correctamente a las peticiones HTTP.
+
+No requiere parámetros ni cuerpo de petición.
+
+#### Ejemplo de petición
+
+```bash
+curl -i http://localhost:8000/health
+```
+
+#### Ejemplo de respuesta
+
+**HTTP 200 OK**
+
+```json
+{
+  "status": "UP"
+}
+```
+
+Este endpoint permite realizar comprobaciones de disponibilidad
+desde el frontend, los contenedores Docker y los procesos de
+integración y entrega continuas.
+
 ### GET /api/v1/algorithms
 
 ### POST /api/v1/benchmark
 
 ## Algoritmos soportados
 
-| Identificador | Entrada | Tamaño máximo |
-| ------------- | ------- | ------------- |
-| `mergesort` | Lista de enteros aleatorios entre 0 y 1.000.000 | 100.000 |
+| Identificador | Entrada                                         | Tamaño máximo |
+| ------------- | ----------------------------------------------- | ------------- |
+| `mergesort`   | Lista de enteros aleatorios entre 0 y 1.000.000 | 100.000       |
 
 ## Protocolo de medición
 
