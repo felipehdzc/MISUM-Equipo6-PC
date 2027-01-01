@@ -71,9 +71,53 @@ poetry run ruff check --fix .
 poetry run ruff format .
 ```
 
+### Pruebas y cobertura
+
+Las pruebas se dividen en dos suites:
+
+- `tests/unit/`: algoritmos, entradas aleatorias y motor de medición.
+- `tests/integration/`: endpoints de la API.
+
+```bash
+poetry run python -m pytest tests/unit
+poetry run python -m pytest tests/integration
+```
+
+Para ejecutar todas y ver la cobertura de `app/`:
+
+```bash
+poetry run python -m pytest --cov --cov-report=term-missing
+```
+
+La integración continua ejecuta cada suite por separado, une su cobertura en
+`coverage.xml` y publica los resultados en el artefacto `informes-pruebas`.
+Puedes descargarlo desde el resumen de cada ejecución en GitHub Actions.
+
 ## Descripción
 
 ## Arquitectura
+
+El servicio separa la API, la medición y los algoritmos:
+
+| Módulo | Responsabilidad |
+| ------ | --------------- |
+| `app/main.py` | Aplicación FastAPI y endpoints. |
+| `app/benchmark.py` | Motor de medición. `measure()` devuelve la mediana en milisegundos. |
+| `app/algorithms/registry.py` | Registro `ALGORITHMS` con los algoritmos disponibles. |
+| `app/algorithms/inputs.py` | Generación de entradas aleatorias. |
+| `app/algorithms/mergesort.py` | Implementación de MergeSort. |
+
+Cada algoritmo se registra con tres datos:
+
+- `prepare`: genera la entrada a partir del tamaño. No se mide.
+- `run`: ejecuta el algoritmo con esa entrada. Es lo único que se mide.
+- `max_size`: tamaño máximo recomendado para la entrada.
+
+El motor no conoce ningún algoritmo concreto. Para añadir uno nuevo:
+
+1. Impleméntalo en un archivo dentro de `app/algorithms/`.
+2. Añádelo a `ALGORITHMS` en `app/algorithms/registry.py`.
+3. Escribe sus pruebas en `tests/unit/`.
 
 ## Tecnologías
 
@@ -87,7 +131,24 @@ poetry run ruff format .
 
 ## Algoritmos soportados
 
+| Identificador | Entrada | Tamaño máximo |
+| ------------- | ------- | ------------- |
+| `mergesort` | Lista de enteros aleatorios entre 0 y 1.000.000 | 100.000 |
+
 ## Protocolo de medición
+
+Cada benchmark sigue estos pasos:
+
+1. Genera una entrada nueva del tamaño indicado.
+2. Mide solo la ejecución del algoritmo con `time.perf_counter_ns()`.
+3. Repite los dos pasos anteriores hasta completar cinco mediciones.
+4. Calcula la mediana y la convierte de nanosegundos a milisegundos.
+
+La mediana evita que una medición anormalmente lenta altere el resultado.
+
+Dentro de cada proceso, los benchmarks se ejecutan de uno en uno para que dos
+peticiones simultáneas no alteren sus tiempos. Los resultados dependen del
+equipo, por lo que solo son comparables si se miden en condiciones similares.
 
 ## Gestión de errores
 
