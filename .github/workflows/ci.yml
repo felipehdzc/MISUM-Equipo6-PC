@@ -27,7 +27,7 @@ jobs:
           python-version-file: .python-version
 
       - name: Instalar Poetry
-        run: python -m pip install "poetry==2.5.4"
+        run: 'python -m pip install --only-binary=:all: "poetry==2.5.4"'
 
       - name: Validar el proyecto y las versiones bloqueadas
         run: poetry check --lock
@@ -61,3 +61,43 @@ jobs:
             reports/
             coverage.xml
           if-no-files-found: ignore
+
+  sonarqube:
+    name: SonarQube Cloud
+    needs: checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    if: >-
+      github.actor != 'dependabot[bot]' &&
+      (
+        (github.event_name == 'pull_request' &&
+         github.event.pull_request.head.repo.full_name == github.repository) ||
+        (github.event_name != 'pull_request' &&
+         github.ref == 'refs/heads/main')
+      )
+
+    steps:
+      - name: Descargar código
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Descargar informes de pruebas y cobertura
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: informes-pruebas
+          path: .
+
+      - name: Verificar informe de cobertura
+        run: test -s coverage.xml
+
+      - name: Analizar código con SonarQube Cloud
+        uses: SonarSource/sonarqube-scan-action@70bad232163b09d998ea0707ee80c0ec80798c16 # v8
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+        with:
+          args: >
+            -Dsonar.qualitygate.wait=true
+            -Dsonar.qualitygate.timeout=300
