@@ -1,7 +1,6 @@
 import json
 import os
 import re
-import subprocess
 import sys
 import urllib.error
 import urllib.request
@@ -13,12 +12,14 @@ API_URL = f"https://generativelanguage.googleapis.com/v1beta/models/{MODEL}:gene
 COMMENT_MARKER = "<!-- equipo6-ai-review -->"
 MAX_DIFF_LENGTH = 16_000
 MAX_LOG_LENGTH = 6_000
+DEPENDABOT_ID = 49699333
+ACTIONS_BOT_ID = 41898282
 
 SYSTEM_PROMPT = """
 Eres un asistente de revisión de código para un microservicio
 Python desarrollado con FastAPI, Poetry, Pytest y Ruff.
 
-Responde siempre en español y utiliza Markdown.
+Responde en español, en texto plano y con líneas cortas.
 
 Cuando la CI termine correctamente:
 - Resume la funcionalidad implementada.
@@ -44,20 +45,12 @@ Reglas:
 """
 
 
-def github(*args: str) -> str:
-    """Ejecuta un comando de GitHub CLI."""
-    result = subprocess.run(
-        ["gh", *args],
-        capture_output=True,
-        text=True,
-        check=True,
-        timeout=30,
-    )
-    return result.stdout
-
-
 def sanitize(text: str) -> str:
     """Oculta patrones habituales de información sensible."""
+    for name in ("GH_TOKEN", "GEMINI_API_KEY"):
+        secret = os.getenv(name)
+        if secret:
+            text = text.replace(secret, "[REDACTADO]")
     patterns = [
         r"gh[pousr]_[A-Za-z0-9_]+",
         r"github_pat_[A-Za-z0-9_]+",
@@ -107,12 +100,12 @@ def ask_gemini(context: dict) -> str:
         data=json.dumps(payload).encode(),
         headers={
             "Content-Type": "application/json",
-            "x-goog-api-key": api_key,
         },
         method="POST",
     )
 
-    with urllib.request.urlopen(request, timeout=60) as response:
+    request.add_unredirected_header("x-goog-api-key", api_key)
+    with open_request(request) as response:
         result = json.load(response)
 
     candidates = result.get("candidates", [])
@@ -132,161 +125,176 @@ def ask_gemini(context: dict) -> str:
     return answer
 
 
-def get_context(repo: str, number: int, run: dict) -> dict:
-    """Recopila los cambios de la PR y el resultado de la CI."""
-    pr = json.loads(
-        github(
-            "pr",
-            "view",
-            str(number),
-            "--repo",
-            repo,
-            "--json",
-            "title,body,headRefOid,files",
-        )
+def positive(value: int) -> int:
+    if type(value) is not int or value < 1:
+        raise ValueError("Identificador de GitHub inválido")
+    return value
+
+
+class SafeRedirect(urllib.request.HTTPRedirectHandler):
+    """Solo los logs de Actions necesitan una descarga redirigida."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if not (req.full_url.endswith("/logs") and newurl.startswith("https://")):
+            raise RuntimeError("Redirección inesperada")
+        # Never forward credentials to the signed download URL.
+        return urllib.request.Request(newurl)
+
+
+def open_request(request):
+    return urllib.request.build_opener(SafeRedirect()).open(request, timeout=45)
+
+
+def github(path: str, method: str = "GET", data: dict | None = None):
+    repo = os.environ["GITHUB_REPOSITORY"]
+    if not re.fullmatch(r"[\w.-]+/[\w.-]+", repo):
+        raise ValueError("Repositorio inválido")
+    request = urllib.request.Request(
+        f"https://api.github.com/repos/{repo}/{path}",
+        data=json.dumps(data).encode() if data is not None else None,
+        headers={"Accept": "application/vnd.github+json", "Content-Type": "application/json"},
+        method=method,
+    )
+    request.add_unredirected_header("Authorization", "Bearer " + os.environ["GH_TOKEN"])
+    with open_request(request) as response:
+        if path.endswith("/logs"):
+            return response.read(2_000_000).decode("utf-8", errors="replace")
+        return json.load(response)
+
+
+def pages(path: str):
+    page = 1
+    while True:
+        items = github(f"{path}?per_page=100&page={page}")
+        yield from items
+        if len(items) < 100:
+            return
+        page += 1
+
+
+def eligible(pr: dict, sha: str, repo_id: int) -> bool:
+    """Revalida los datos de la PR directamente con GitHub."""
+    return (
+        pr["state"] == "open"
+        and pr["head"]["sha"] == sha
+        and (pr["head"]["repo"] or {}).get("id") == repo_id
+        and positive(pr["user"]["id"]) != DEPENDABOT_ID
     )
 
-    if pr["headRefOid"] != run["head_sha"]:
-        raise RuntimeError("La PR tiene una ejecución más reciente.")
 
-    diff = github(
-        "pr",
-        "diff",
-        str(number),
-        "--repo",
-        repo,
-    )
+def diagnostics(job_id: int) -> str:
+    """Envía únicamente líneas de diagnóstico de los jobs fallidos."""
+    try:
+        log = github(f"actions/jobs/{positive(job_id)}/logs")
+    except OSError:
+        return "Log no disponible. Consulta el paso fallido en Actions."
+    lines = [
+        line[:500]
+        for line in log.splitlines()
+        if re.search(r"error|failed|failure|assert|warning|\.py:\d+|quality gate", line, re.I)
+    ]
+    return sanitize("\n".join(lines[-30:]))[-MAX_LOG_LENGTH:]
 
-    jobs = json.loads(
-        github(
-            "run",
-            "view",
-            str(run["id"]),
-            "--repo",
-            repo,
-            "--json",
-            "jobs",
-        )
-    )["jobs"]
 
+def changes(number: int) -> dict:
+    files = github(f"pulls/{number}/files?per_page=51")
+    patches = []
+    names = []
+    partial = len(files) > 50
+    for item in files[:50]:
+        name = item["filename"]
+        names.append(sanitize(name))
+        if not item.get("patch") or re.search(
+            r"(^|/)\.env|\.(pem|key|p12|lock)$|credentials|secrets?", name, re.I
+        ):
+            partial = True
+            continue
+        patches.append(f"{name}\n{item['patch']}")
+    diff = sanitize("\n".join(patches))
+    return {
+        "archivos": names,
+        "cambios": diff[:MAX_DIFF_LENGTH],
+        "cambios_truncados": partial or len(diff) > MAX_DIFF_LENGTH,
+    }
+
+
+def get_context(pr: dict, number: int, run: dict) -> dict:
+    run_id = positive(run["id"])
+    jobs = github(f"actions/runs/{run_id}/jobs?per_page=100")["jobs"]
     context = {
         "titulo": sanitize(pr["title"]),
         "descripcion": sanitize(pr["body"] or "")[:2000],
         "resultado_ci": run["conclusion"],
-        "archivos": [file["path"] for file in pr["files"]][:50],
-        "cambios": sanitize(diff)[:MAX_DIFF_LENGTH],
-        "cambios_truncados": len(diff) > MAX_DIFF_LENGTH,
+        **changes(number),
         "jobs": [
             {
-                "nombre": job["name"],
+                "nombre": sanitize(job["name"]),
                 "resultado": job["conclusion"],
                 "pasos_fallidos": [
-                    step["name"] for step in job["steps"] if step["conclusion"] == "failure"
+                    sanitize(step["name"])
+                    for step in job["steps"]
+                    if step["conclusion"] == "failure"
                 ],
             }
             for job in jobs
         ],
     }
-
     if run["conclusion"] == "failure":
-        logs = github(
-            "run",
-            "view",
-            str(run["id"]),
-            "--repo",
-            repo,
-            "--log-failed",
-        )
-
-        context["errores"] = sanitize(logs)[-MAX_LOG_LENGTH:]
-
+        failed = [job for job in jobs if job["conclusion"] == "failure"]
+        context["errores"] = "\n".join(diagnostics(j["id"]) for j in failed[:3])[:MAX_LOG_LENGTH]
     return context
 
 
-def publish_comment(repo: str, number: int, run: dict, review: str) -> None:
-    """Publica o actualiza el comentario automático de la PR."""
+def publish_comment(number: int, run: dict, review: str) -> None:
     status = "✅ CI superada" if run["conclusion"] == "success" else "❌ CI fallida"
-
-    review = sanitize(review)
-    review = review.replace("@", "&#64;")
-    review = review.replace("<", "&lt;")
-    review = re.sub(r"https?://\S+", "[enlace omitido]", review)
-
+    repo = os.environ["GITHUB_REPOSITORY"]
+    url = f"https://github.com/{repo}/actions/runs/{positive(run['id'])}"
+    # Indent every line to keep model output inert in GitHub Markdown.
+    text = sanitize(review).replace("@", "&#64;")
+    text = re.sub(r"https?://\S+", "[enlace omitido]", text, flags=re.I)
+    block = "\n".join("    " + line for line in text.splitlines())
     body = (
-        f"{COMMENT_MARKER}\n"
-        f"## 🤖 AI Review — {status}\n\n"
-        f"{review}\n\n"
-        "---\n"
-        f"[Ver ejecución de la CI]({run['html_url']})\n\n"
-        "> Revisión generada automáticamente con Gemini. "
-        "Requiere validación humana."
+        f"{COMMENT_MARKER}\n## 🤖 AI Review — {status}\n\n{block}\n\n"
+        f"[Ver ejecución de la CI]({url})\n\n"
+        "> Revisión generada automáticamente con Gemini. Requiere validación humana."
     )
-
-    endpoint = f"repos/{repo}/issues/{number}/comments"
-
-    pages = json.loads(github("api", endpoint, "--paginate", "--slurp"))
-
-    for page in pages:
-        for comment in page:
-            if comment["user"]["login"] == "github-actions[bot]" and comment["body"].startswith(
-                COMMENT_MARKER
-            ):
-                github(
-                    "api",
-                    "--method",
-                    "PATCH",
-                    f"repos/{repo}/issues/comments/{comment['id']}",
-                    "-f",
-                    f"body={body}",
-                )
-                return
-
-    github(
-        "api",
-        "--method",
-        "POST",
-        endpoint,
-        "-f",
-        f"body={body}",
-    )
+    endpoint = f"issues/{number}/comments"
+    for comment in pages(endpoint):
+        if comment["user"]["id"] == ACTIONS_BOT_ID and comment["body"].startswith(COMMENT_MARKER):
+            github(f"issues/comments/{positive(comment['id'])}", "PATCH", {"body": body})
+            return
+    github(endpoint, "POST", {"body": body})
 
 
 def main() -> None:
-    """Ejecuta la revisión automática."""
-
     event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8"))
-
     run = event["workflow_run"]
-    repo = os.environ["GITHUB_REPOSITORY"]
-    pull_requests = run.get("pull_requests", [])
-
-    if len(pull_requests) != 1:
-        print("No se ha identificado una única Pull Request.")
+    repo_id = positive(event["repository"]["id"])
+    prs = run.get("pull_requests") or []
+    if (
+        run["event"] != "pull_request"
+        or run["conclusion"] not in ("success", "failure")
+        or (run["head_repository"] or {}).get("id") != repo_id
+        or len(prs) != 1
+    ):
+        print("Ejecución fuera del ámbito de revisión.")
         return
 
-    number = int(pull_requests[0]["number"])
-
-    context = get_context(repo, number, run)
+    number = positive(prs[0]["number"])
+    path = f"pulls/{number}"
+    pr = github(path)
+    if not eligible(pr, run["head_sha"], repo_id):
+        print("PR externa, cerrada, de Dependabot o desactualizada.")
+        return
+    context = get_context(pr, number, run)
+    if not eligible(github(path), run["head_sha"], repo_id):
+        print("La PR cambió antes de consultar a Gemini.")
+        return
     review = ask_gemini(context)
-
-    current = json.loads(
-        github(
-            "pr",
-            "view",
-            str(number),
-            "--repo",
-            repo,
-            "--json",
-            "headRefOid,state",
-        )
-    )
-
-    if current["headRefOid"] != run["head_sha"] or current["state"] != "OPEN":
-        print("La PR ha cambiado o se ha cerrado.")
+    if not eligible(github(path), run["head_sha"], repo_id):
+        print("La PR cambió durante la revisión.")
         return
-
-    publish_comment(repo, number, run, review)
-
+    publish_comment(number, run, review)
     print(f"Revisión publicada en la PR #{number}.")
 
 
@@ -294,11 +302,8 @@ if __name__ == "__main__":
     try:
         main()
     except urllib.error.HTTPError as error:
-        print(f"Error HTTP de Gemini: {error.code}")
+        print(f"Error HTTP {error.code} durante la revisión.")
         sys.exit(1)
-    except subprocess.CalledProcessError:
-        print("Error al consultar la API de GitHub.")
-        sys.exit(1)
-    except (RuntimeError, ValueError, OSError, subprocess.TimeoutExpired) as error:
-        print(f"Error durante la revisión: {error}")
+    except (RuntimeError, ValueError, OSError, KeyError, TypeError) as error:
+        print(f"No se pudo completar la revisión ({type(error).__name__}).")
         sys.exit(1)

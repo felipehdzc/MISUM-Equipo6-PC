@@ -3,16 +3,16 @@
 import importlib.util
 import json
 import runpy
-import subprocess
+from io import BytesIO
 from pathlib import Path
-from unittest.mock import Mock, call
+from unittest.mock import Mock
 from urllib.error import HTTPError
 
 import pytest
 
 SCRIPT = Path(__file__).resolve().parents[2] / ".github" / "scripts" / "ai_review.py"
 REPO = "equipo/benchmark"
-BOT = "github-actions[bot]"
+BOT = 41898282
 URL = f"https://github.com/{REPO}/actions/runs/42"
 
 
@@ -25,26 +25,45 @@ def ai(monkeypatch, tmp_path):
     monkeypatch.setenv("GITHUB_REPOSITORY", REPO)
     monkeypatch.setenv("GITHUB_EVENT_PATH", str(tmp_path / "event.json"))
     monkeypatch.setenv("GEMINI_API_KEY", "clave-ficticia")
-    monkeypatch.delenv("GH_TOKEN", raising=False)
-    monkeypatch.delenv("GITHUB_TOKEN", raising=False)
-    monkeypatch.setattr(module.subprocess, "run", Mock(side_effect=AssertionError("gh real")))
-    monkeypatch.setattr(module.urllib.request, "urlopen", Mock(side_effect=AssertionError("red")))
+    monkeypatch.setenv("GH_TOKEN", "token-ficticio")
+    # Block external requests even when tests run with real credentials in CI.
+    opener = Mock()
+    opener.open.side_effect = None
+    module.http = opener.open
+    monkeypatch.setattr(module.urllib.request, "build_opener", Mock(return_value=opener))
     return module
+
+
+def reply(value):
+    return BytesIO(json.dumps(value).encode())
 
 
 @pytest.fixture
 def run():
     return {
         "id": 42,
+        "event": "pull_request",
+        "head_repository": {"id": 12},
         "head_sha": "abc",
-        "html_url": URL,
         "pull_requests": [{"number": 7}],
         "conclusion": "success",
     }
 
 
+@pytest.fixture
+def pr():
+    return {
+        "head": {"sha": "abc", "repo": {"id": 12}},
+        "state": "open",
+        "user": {"id": 5},
+        "title": "Nueva API",
+        "body": None,
+    }
+
+
 def write_event(tmp_path, run):
-    (tmp_path / "event.json").write_text(json.dumps({"workflow_run": run}), encoding="utf-8")
+    data = {"workflow_run": run, "repository": {"id": 12}}
+    (tmp_path / "event.json").write_text(json.dumps(data), encoding="utf-8")
 
 
 @pytest.fixture
@@ -54,16 +73,6 @@ def gh(ai, monkeypatch):
     return client
 
 
-def gemini_response(ai, data):
-    request = ai.urllib.request.urlopen
-    request.side_effect = None
-    response = Mock()
-    request.return_value.__enter__ = Mock(return_value=response)
-    request.return_value.__exit__ = Mock(return_value=False)
-    response.read.return_value = json.dumps(data).encode()
-    return request
-
-
 @pytest.mark.parametrize(
     "value", ["ghp_abc", "github_pat_abc", "AIzaXYZ", "Bearer abc", "PASSWORD=abc"]
 )
@@ -71,41 +80,26 @@ def test_oculta_credenciales(ai, value):
     assert ai.sanitize(f"fallo {value} fin") == "fallo [REDACTADO] fin"
 
 
-def test_cli_sin_shell(ai):
-    command = ai.subprocess.run
-    command.side_effect = None
-    command.return_value.stdout = "datos"
-    assert ai.github("pr", "view", "7") == "datos"
-    command.assert_called_once_with(
-        ["gh", "pr", "view", "7"], capture_output=True, text=True, check=True, timeout=30
-    )
-
-
-def test_fallo_cli_se_propaga(ai):
-    ai.subprocess.run.side_effect = subprocess.CalledProcessError(1, ["gh"])
-    with pytest.raises(subprocess.CalledProcessError):
-        ai.github("pr", "view", "7")
-
-
 def test_sin_clave_no_hay_peticion(ai, monkeypatch):
     monkeypatch.delenv("GEMINI_API_KEY")
     with pytest.raises(RuntimeError, match="GEMINI_API_KEY"):
         ai.ask_gemini({})
-    ai.urllib.request.urlopen.assert_not_called()
+    ai.http.assert_not_called()
 
 
 @pytest.mark.parametrize(
     "response", [{}, {"candidates": [{"content": {"parts": [{"text": " "}]}}]}]
 )
 def test_gemini_sin_respuesta(ai, response):
-    gemini_response(ai, response)
+    ai.http.return_value = reply(response)
     with pytest.raises(RuntimeError, match="Gemini"):
         ai.ask_gemini({})
 
 
 def test_peticion_y_respuesta_gemini(ai):
     parts = [{"thought": True, "text": "interno"}, {"text": "Primero"}, {"text": "Después"}]
-    http = gemini_response(ai, {"candidates": [{"content": {"parts": parts}}]})
+    http = ai.http
+    http.return_value = reply({"candidates": [{"content": {"parts": parts}}]})
     context = {"titulo": "Añadir pruebas"}
     assert ai.ask_gemini(context) == "Primero\nDespués"
     request = http.call_args.args[0]
@@ -115,146 +109,192 @@ def test_peticion_y_respuesta_gemini(ai):
     assert json.loads(json.loads(request.data)["contents"][0]["parts"][0]["text"]) == context
 
 
-def test_commit_obsoleto_no_descarga_diff(ai, gh, run):
-    gh.return_value = '{"headRefOid":"nuevo"}'
-    with pytest.raises(RuntimeError, match="reciente"):
-        ai.get_context(REPO, 7, run)
-    gh.assert_called_once()
+@pytest.mark.parametrize("value", [True, -1, 0, "7", None])
+def test_rechaza_identificadores_invalidos(ai, value):
+    with pytest.raises(ValueError, match="Identificador"):
+        ai.positive(value)
 
 
-def test_limites_y_redaccion_en_fallo(ai, gh, run):
+def test_repo_invalido(ai, monkeypatch):
+    monkeypatch.setenv("GITHUB_REPOSITORY", "equipo/repo/extra")
+    with pytest.raises(ValueError, match="Repositorio"):
+        ai.github("pulls/7")
+    ai.http.assert_not_called()
+
+
+def test_no_reenvia_token_al_descargar_log(ai):
+    ai.http.return_value = BytesIO(b"Error")
+    assert ai.github("actions/jobs/12/logs") == "Error"
+    req = ai.http.call_args.args[0]
+    assert req.get_header("Authorization") == "Bearer token-ficticio"
+    redirect = ai.SafeRedirect()
+    target = redirect.redirect_request(req, None, 302, "", {}, "https://logs.example.org/log")
+    assert target.get_header("Authorization") is None
+    with pytest.raises(RuntimeError, match="Redirección"):
+        redirect.redirect_request(req, None, 302, "", {}, "http://logs.example.org/log")
+    with pytest.raises(RuntimeError, match="Redirección"):
+        redirect.redirect_request(ai.urllib.request.Request(ai.API_URL), None, 302, "", {}, URL)
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("pull_requests", []),
+        ("pull_requests", [{}, {}]),
+        ("event", "push"),
+        ("conclusion", "cancelled"),
+        ("head_repository", {"id": 99}),
+        ("head_repository", None),
+    ],
+)
+def test_evento_no_admitido(ai, run, tmp_path, field, value):
+    run[field] = value
+    write_event(tmp_path, run)
+    ai.main()
+    ai.http.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"user": {"id": 49699333}},
+        {"head": {"repo": {"id": 44}, "sha": "abc"}},
+        {"state": "closed"},
+        {"head": {"repo": None, "sha": "abc"}},
+        {"head": {"sha": "nuevo"}},
+    ],
+)
+def test_no_consulta_gemini_para_pr_no_admitida(ai, gh, pr, run, tmp_path, change):
+    write_event(tmp_path, run)
+    gh.return_value = pr | change
+    ai.main()
+    gh.assert_called_once_with("pulls/7")
+    ai.http.assert_not_called()
+
+
+def test_limites_y_redaccion_en_fallo(ai, gh, pr, run):
     run["conclusion"] = "failure"
-    pr = {
-        "headRefOid": "abc",
-        "title": "ghp_abc",
-        "body": "a" * 2100,
-        "files": [{"path": str(i)} for i in range(55)],
-    }
+    pr.update(title="ghp_abc", body="a" * 2100)
     steps = [{"name": "Ruff", "conclusion": "success"}, {"name": "Pytest", "conclusion": "failure"}]
-    jobs = {"jobs": [{"name": "Python checks", "conclusion": "failure", "steps": steps}]}
+    jobs = {"jobs": [{"name": "CI", "conclusion": "failure", "steps": steps, "id": 18}]}
+    files = [{"filename": ".env", "patch": "privado"}, {"filename": "app.py", "patch": "z" * 18000}]
     gh.side_effect = [
-        json.dumps(pr),
-        "ghp_abc " + "x" * 17000,
-        json.dumps(jobs),
-        "y" * 7000 + " token=abc AssertionError",
+        jobs,
+        files + [{"filename": "bin"}] * 49,
+        "otra línea\n" + ("Error " + "x" * 300 + "\n") * 40 + "AssertionError token=abc",
     ]
-    data = ai.get_context(REPO, 7, run)
+    data = ai.get_context(pr, 7, run)
     assert data["jobs"][0]["pasos_fallidos"] == ["Pytest"]
-    assert data["cambios_truncados"] is True
-    assert len(data["cambios"]) == 16000
+    assert data["cambios_truncados"]
     assert len(data["archivos"]) == 50
     assert len(data["descripcion"]) == 2000
     assert len(data["errores"]) == 6000
-    assert data["errores"].endswith("[REDACTADO] AssertionError")
+    assert len(data["cambios"]) == 16000
+    assert data["errores"].endswith("AssertionError [REDACTADO]")
     assert "ghp_abc" not in json.dumps(data)
-    assert "--log-failed" in gh.call_args.args
+    assert "privado" not in data["cambios"]
+    gh.assert_called_with("actions/jobs/18/logs")
+
+
+def test_log_no_disponible(ai, gh):
+    gh.side_effect = HTTPError(URL, 403, "", {}, None)
+    assert "no disponible" in ai.diagnostics(10)
 
 
 def test_actualiza_solo_comentario_propio_en_segunda_pagina(ai, gh, run):
     run["conclusion"] = "failure"
-    human = {"id": 1, "user": {"login": "ana"}, "body": ai.COMMENT_MARKER}
-    other = {"id": 2, "user": {"login": BOT}, "body": "Otro workflow"}
-    previous = {"id": 3, "user": {"login": BOT}, "body": ai.COMMENT_MARKER + " anterior"}
-    gh.side_effect = [json.dumps([[human, other], [previous]]), ""]
-    ai.publish_comment(REPO, 7, run, "@ana <img> https://example.org ghp_abc")
-    assert gh.call_count == 2
-    args = gh.call_args.args
-    assert args[:4] == ("api", "--method", "PATCH", f"repos/{REPO}/issues/comments/3")
-    assert "CI fallida" in args[-1]
-    assert all(value not in args[-1] for value in ("@ana", "<img", "example.org", "ghp_abc"))
+    human = {"id": 1, "user": {"id": 5}, "body": ai.COMMENT_MARKER}
+    other = {"id": 2, "user": {"id": BOT}, "body": "Otro workflow"}
+    previous = {"id": 3, "user": {"id": BOT}, "body": ai.COMMENT_MARKER + " anterior"}
+    gh.side_effect = [[human, other] * 50, [previous], {}]
+    ai.publish_comment(7, run, "@ana https://example.org ghp_abc\n![externo](//ejemplo)")
+    assert gh.call_count == 3
+    assert gh.call_args_list[1].args[0].endswith("page=2")
+    path, method, data = gh.call_args.args
+    assert (path, method) == ("issues/comments/3", "PATCH")
+    assert "CI fallida" in data["body"]
+    assert all(value not in data["body"] for value in ("@ana", "example.org", "ghp_abc"))
+    assert "\n    ![externo]" in data["body"]
 
 
-@pytest.mark.parametrize("numbers", [[], [7, 8]])
-def test_sin_pr_univoca_no_se_comenta(ai, gh, tmp_path, run, numbers):
-    run["pull_requests"] = [{"number": n} for n in numbers]
+@pytest.mark.parametrize("after_model", [False, True])
+def test_cambio_de_commit_impide_publicar(ai, gh, pr, run, tmp_path, after_model):
     write_event(tmp_path, run)
+    stale = pr | {"head": {"sha": "nuevo"}}
+    gh.side_effect = [pr, {"jobs": []}, [], pr if after_model else stale, stale]
+    ai.http.return_value = reply({"candidates": [{"content": {"parts": [{"text": "Resumen"}]}}]})
     ai.main()
-    gh.assert_not_called()
-    ai.urllib.request.urlopen.assert_not_called()
+    assert ai.http.call_count == int(after_model)
+    assert all(len(c.args) == 1 for c in gh.call_args_list)
 
 
-@pytest.mark.parametrize("sha,state", [("nuevo", "OPEN"), ("abc", "CLOSED"), ("abc", "MERGED")])
-def test_no_comenta_si_cambia_la_pr(ai, gh, run, tmp_path, monkeypatch, sha, state):
+@pytest.mark.parametrize("status", ["success", "failure"])
+def test_flujo_completo_con_http_simulado(ai, pr, run, tmp_path, status):
+    run["conclusion"] = status
     write_event(tmp_path, run)
-    monkeypatch.setattr(ai, "get_context", Mock(return_value={}))
-    monkeypatch.setattr(ai, "ask_gemini", Mock(return_value="Resumen"))
-    gh.return_value = json.dumps({"headRefOid": sha, "state": state})
+    job = {"id": 10, "name": "CI", "steps": [], "conclusion": status}
+    files = [{"filename": "app/main.py", "patch": "+ cambio"}]
+    answer = {"candidates": [{"content": {"parts": [{"text": "Resumen"}]}}]}
+    outputs = [reply(pr), reply({"jobs": [job]}), reply(files)]
+    if status == "failure":
+        outputs.append(BytesIO(b"AssertionError: fallo"))
+    ai.http.side_effect = [
+        *outputs,
+        reply(pr),
+        reply(answer),
+        reply(pr),
+        reply([]),
+        reply({"id": 12}),
+    ]
     ai.main()
-    gh.assert_called_once_with("pr", "view", "7", "--repo", REPO, "--json", "headRefOid,state")
+    requests = [c.args[0] for c in ai.http.call_args_list]
+    gemini = requests[-4]
+    assert gemini.full_url == ai.API_URL
+    assert gemini.get_header("Authorization") is None
+    context = json.loads(json.loads(gemini.data)["contents"][0]["parts"][0]["text"])
+    assert context["archivos"] == ["app/main.py"]
+    assert ("errores" in context) == (status == "failure")
+    for req in requests:
+        if req is not gemini:
+            assert req.full_url.startswith(f"https://api.github.com/repos/{REPO}/")
+            assert req.get_header("X-goog-api-key") is None
+    post = requests[-1]
+    assert post.get_method() == "POST"
+    assert post.full_url.endswith("/issues/7/comments")
+    body = json.loads(post.data)["body"]
+    assert body.startswith(ai.COMMENT_MARKER)
+    assert "Resumen" in body
+    assert URL in body
 
 
-def test_cuota_agotada_no_publica(ai, gh, run, tmp_path, monkeypatch):
+def test_cuota_agotada_no_publica(ai, gh, run, tmp_path, pr):
     write_event(tmp_path, run)
-    monkeypatch.setattr(ai, "get_context", Mock(return_value={}))
-    ai.urllib.request.urlopen.side_effect = HTTPError(ai.API_URL, 429, "Quota", {}, None)
+    gh.side_effect = [pr, {"jobs": []}, [], pr]
+    ai.http.side_effect = HTTPError(ai.API_URL, 429, "Quota", {}, None)
     with pytest.raises(HTTPError) as error:
         ai.main()
     assert error.value.code == 429
-    gh.assert_not_called()
+    assert gh.call_count == 4
 
 
-def test_exito_publica_un_resumen_sin_pedir_logs(ai, gh, run, tmp_path):
-    write_event(tmp_path, run)
-    pr = {"title": "API", "headRefOid": "abc", "body": None, "files": [{"path": "app/main.py"}]}
-    gh.side_effect = [
-        json.dumps(pr),
-        "+ cambio",
-        '{"jobs":[]}',
-        '{"headRefOid":"abc","state":"OPEN"}',
-        "[]",
-        "",
-    ]
-    parts = [{"text": "Se actualiza la API."}]
-    http = gemini_response(ai, {"candidates": [{"content": {"parts": parts}}]})
-    ai.main()
-    http.assert_called_once()
-    request = json.loads(http.call_args.args[0].data)
-    context = json.loads(request["contents"][0]["parts"][0]["text"])
-    assert context["archivos"] == ["app/main.py"]
-    assert "errores" not in context
-    assert all("--log-failed" not in c.args for c in gh.call_args_list)
-    endpoint = f"repos/{REPO}/issues/7/comments"
-    assert gh.call_args_list[-2] == call("api", endpoint, "--paginate", "--slurp")
-    args = gh.call_args.args
-    assert args[:5] == ("api", "--method", "POST", endpoint, "-f")
-    assert args[-1].startswith("body=" + ai.COMMENT_MARKER)
-    assert "CI superada" in args[-1]
-    assert "Se actualiza la API." in args[-1]
-    assert URL in args[-1]
-
-
-def test_cli_sin_pr_termina_sin_error(ai, tmp_path, run, capsys):
+def test_cli_sin_pr_termina_sin_error(ai, tmp_path, run):
     run["pull_requests"] = []
     write_event(tmp_path, run)
     runpy.run_path(str(SCRIPT), run_name="__main__")
-    assert "única Pull Request" in capsys.readouterr().out
-    ai.subprocess.run.assert_not_called()
+    ai.http.assert_not_called()
 
 
-@pytest.mark.parametrize(
-    ("error", "message"),
-    [
-        (HTTPError(URL, 429, "Quota", {}, None), "HTTP de Gemini: 429"),
-        (subprocess.CalledProcessError(1, ["gh"]), "API de GitHub"),
-        (ValueError("JSON inválido"), "Error durante la revisión"),
-    ],
-)
-def test_cli_devuelve_error_sin_publicar(ai, tmp_path, run, capsys, error, message):
+@pytest.mark.parametrize("error", [HTTPError(URL, 403, "", {}, None), ValueError("token-ficticio")])
+def test_cli_falla_sin_filtrar_secretos(ai, tmp_path, run, error, capsys):
     write_event(tmp_path, run)
-    pr = {"title": "API", "headRefOid": "abc", "body": "", "files": []}
-    ai.subprocess.run.side_effect = [
-        Mock(stdout=json.dumps(pr)),
-        Mock(stdout="+ cambio"),
-        Mock(stdout='{"jobs":[]}'),
-    ]
-    if isinstance(error, HTTPError):
-        ai.urllib.request.urlopen.side_effect = error
-    else:
-        ai.subprocess.run.side_effect = error
+    ai.http.side_effect = error
     with pytest.raises(SystemExit) as exc:
         runpy.run_path(str(SCRIPT), run_name="__main__")
     assert exc.value.code == 1
-    output = capsys.readouterr().out
-    assert message in output
-    assert "clave-ficticia" not in output
-    assert all(c.args[0][1] != "api" for c in ai.subprocess.run.call_args_list)
+    assert "token-ficticio" not in capsys.readouterr().out
+
+
+def test_sanitize_sin_variables_de_entorno(ai, monkeypatch):
+    monkeypatch.delenv("GH_TOKEN")
+    monkeypatch.delenv("GEMINI_API_KEY")
+    assert ai.sanitize("Sin credenciales") == "Sin credenciales"
