@@ -251,25 +251,8 @@ def publish_comment(repo: str, number: int, run: dict, review: str) -> None:
     )
 
 
-def test_connection() -> None:
-    """Comprueba Gemini sin utilizar información del repositorio."""
-    context = {
-        "titulo": "Implementar MergeSort",
-        "resultado_ci": "failure",
-        "errores": ("tests/unit/test_mergesort.py:15: AssertionError: assert [1, 3] == [1, 3, 3]"),
-    }
-
-    answer = ask_gemini(context)
-
-    print("Conexión con Gemini correcta.")
-    print(answer)
-
-
 def main() -> None:
     """Ejecuta la revisión automática."""
-    if "--test" in sys.argv:
-        test_connection()
-        return
 
     event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8"))
 
