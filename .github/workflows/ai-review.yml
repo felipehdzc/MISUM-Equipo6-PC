@@ -1,0 +1,47 @@
+name: AI Review
+
+on:
+  workflow_run:
+    workflows: ["CI"]
+    types: [completed]
+
+permissions: {}
+
+concurrency:
+  group: ai-review-${{ github.event.workflow_run.head_repository.id }}-${{ github.event.workflow_run.head_branch }}
+  cancel-in-progress: true
+
+jobs:
+  ai-review:
+    name: Analizar Pull Request con Gemini
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    continue-on-error: true
+
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: write
+
+    # GitHub user ID of dependabot[bot]: 49699333
+    if: >-
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.head_repository.id == github.event.repository.id &&
+      (
+        github.event.workflow_run.conclusion == 'success' ||
+        github.event.workflow_run.conclusion == 'failure'
+      )
+
+    steps:
+      - name: Descargar el asistente de la rama predeterminada
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: .github/scripts/ai_review.py
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Generar y publicar revisión automática
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I .github/scripts/ai_review.py
