@@ -43,6 +43,6 @@ indent-style = "space"
 line-ending = "lf"
 
 [tool.coverage.run]
-source = ["app"]
+source = ["app", ".github/scripts"]
 branch = true
 relative_files = true
