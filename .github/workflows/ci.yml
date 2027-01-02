@@ -27,7 +27,7 @@ jobs:
           python-version-file: .python-version
 
       - name: Instalar Poetry
-        run: python -m pip install "poetry==2.5.4"
+        run: 'python -m pip install --only-binary=:all: "poetry==2.5.4"'
 
       - name: Validar el proyecto y las versiones bloqueadas
         run: poetry check --lock
